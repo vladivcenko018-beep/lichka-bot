@@ -2,7 +2,7 @@ import asyncio
 import os
 import sqlite3
 import re
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import List, Tuple, Dict, Optional
 
 import pytz
@@ -30,6 +30,8 @@ ADMIN_IDS = [int(x) for x in ADMIN_IDS_RAW.split(",") if x.strip()]
 if not ADMIN_IDS:
     raise ValueError("ADMIN_IDS not set")
 
+# Чтобы база не терялась при деплое на Render, путь к ней лучше вынести в volume,
+# но пока оставим в корне проекта
 DB_PATH = "breaks.db"
 
 BREAK_LIMIT_MIN = 15          # личка за раз
@@ -52,8 +54,6 @@ bot = Bot(token=BOT_TOKEN)
 storage = MemoryStorage()
 dp = Dispatcher(storage=storage)
 
-# Кэш id контрольного сообщения на чат (персистится в settings)
-# auto_return_tasks: user_id -> asyncio.Task
 auto_return_tasks: Dict[int, asyncio.Task] = {}
 auto_smoke_tasks: Dict[int, asyncio.Task] = {}
 
@@ -141,10 +141,8 @@ def get_forbidden_windows() -> List[Tuple[str, str]]:
 
 
 def _time_in_window(now_hm: str, start: str, end: str) -> bool:
-    """Поддержка окон, переходящих через полночь (например 23:00-01:00)."""
     if start <= end:
         return start <= now_hm <= end
-    # через полночь
     return now_hm >= start or now_hm <= end
 
 
@@ -425,7 +423,6 @@ async def update_control_message(chat_id: int, force_new: bool = False):
         err = str(e).lower()
         if "message is not modified" in err:
             return
-        # иначе — пробуем создать новое
 
     try:
         msg = await bot.send_message(chat_id, text, reply_markup=markup, parse_mode="HTML")
@@ -484,14 +481,10 @@ def is_admin(user_id: int) -> bool:
 # ============================================================
 @dp.message(CommandStart())
 async def cmd_start(message: types.Message):
-    # в личке и в группе показываем актуальный статус
     if message.chat.id == GROUP_ID:
         await update_control_message(GROUP_ID)
     else:
-        await message.answer(
-            "Привет! Я бот контроля личных перерывов.\n"
-            "Все действия — в группе команды."
-        )
+        await message.answer("Привет! Я бот контроля личных перерывов. Все действия — в группе команды.")
 
 
 @dp.message(Command("admin"))
@@ -499,17 +492,12 @@ async def cmd_admin(message: types.Message, state: FSMContext):
     if not is_admin(message.from_user.id):
         return
     await state.clear()
-    await message.answer(
-        "<b>🔧 Админ-панель</b>\nВыбери действие:",
-        reply_markup=admin_menu(),
-        parse_mode="HTML"
-    )
+    await message.answer("<b>🔧 Админ-панель</b>\nВыбери действие:", reply_markup=admin_menu(), parse_mode="HTML")
 
 
 @dp.callback_query(F.data == "adm_exit")
 async def adm_exit(cb: types.CallbackQuery, state: FSMContext):
     if not is_admin(cb.from_user.id):
-        await cb.answer("Нет доступа", show_alert=True)
         return
     await state.clear()
     try:
@@ -524,8 +512,7 @@ async def adm_max_before(cb: types.CallbackQuery, state: FSMContext):
     if not is_admin(cb.from_user.id):
         return
     await state.set_state(AdminStates.waiting_max_before)
-    await cb.message.answer(f"Текущая норма до 12:00: <b>{get_setting('max_before_12')}</b>\n"
-                            f"Введи новое целое число:", parse_mode="HTML")
+    await cb.message.answer(f"Текущая норма до 12:00: <b>{get_setting('max_before_12')}</b>\nВведи новое целое число:", parse_mode="HTML")
     await cb.answer()
 
 
@@ -551,8 +538,7 @@ async def adm_max_after(cb: types.CallbackQuery, state: FSMContext):
     if not is_admin(cb.from_user.id):
         return
     await state.set_state(AdminStates.waiting_max_after)
-    await cb.message.answer(f"Текущая норма после 12:00: <b>{get_setting('max_after_12')}</b>\n"
-                            f"Введи новое целое число:", parse_mode="HTML")
+    await cb.message.answer(f"Текущая норма после 12:00: <b>{get_setting('max_after_12')}</b>\nВведи новое целое число:", parse_mode="HTML")
     await cb.answer()
 
 
@@ -578,8 +564,7 @@ async def adm_add_window(cb: types.CallbackQuery, state: FSMContext):
     if not is_admin(cb.from_user.id):
         return
     await state.set_state(AdminStates.waiting_add_window)
-    await cb.message.answer("Введи окно в формате <code>HH:MM-HH:MM</code>, например <code>13:00-14:00</code>:",
-                            parse_mode="HTML")
+    await cb.message.answer("Введи окно в формате <code>HH:MM-HH:MM</code>, например <code>13:00-14:00</code>:", parse_mode="HTML")
     await cb.answer()
 
 
@@ -614,8 +599,7 @@ async def adm_remove_window(cb: types.CallbackQuery, state: FSMContext):
     buttons = [[InlineKeyboardButton(text=f"❌ {s}-{e}", callback_data=f"adm_rmw|{s}-{e}")]
                for s, e in windows]
     buttons.append([InlineKeyboardButton(text="🔙 Назад", callback_data="adm_back")])
-    await cb.message.answer("Выбери окно для удаления:",
-                            reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+    await cb.message.answer("Выбери окно для удаления:", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
     await cb.answer()
 
 
@@ -651,11 +635,7 @@ async def adm_toggle_manual(cb: types.CallbackQuery):
         return
     current = get_setting("manual_closed") == "1"
     set_setting("manual_closed", "0" if current else "1")
-    await cb.message.edit_text(
-        "<b>🔧 Админ-панель</b>\nВыбери действие:",
-        reply_markup=admin_menu(),
-        parse_mode="HTML"
-    )
+    await cb.message.edit_text("<b>🔧 Админ-панель</b>\nВыбери действие:", reply_markup=admin_menu(), parse_mode="HTML")
     await cb.answer("🔓 Личка открыта" if current else "🔒 Личка закрыта")
     await update_control_message(GROUP_ID)
 
@@ -669,8 +649,7 @@ async def adm_back(cb: types.CallbackQuery, state: FSMContext):
         await cb.message.delete()
     except Exception:
         pass
-    await cb.message.answer("<b>🔧 Админ-панель</b>\nВыбери действие:",
-                            reply_markup=admin_menu(), parse_mode="HTML")
+    await cb.message.answer("<b>🔧 Админ-панель</b>\nВыбери действие:", reply_markup=admin_menu(), parse_mode="HTML")
     await cb.answer()
 
 
@@ -695,15 +674,13 @@ async def start_break_callback(callback: types.CallbackQuery):
 
     used = get_user_today_minutes(user.id)
     if used >= BREAK_DAILY_LIMIT_MIN:
-        await callback.answer(f"❌ Твой лимит {BREAK_DAILY_LIMIT_MIN} минут на сегодня, использовано {used}",
-                              show_alert=True)
+        await callback.answer(f"❌ Твой лимит {BREAK_DAILY_LIMIT_MIN} минут на сегодня, использовано {used}", show_alert=True)
         return
 
     if is_forbidden_now():
         await callback.answer("❌ Сейчас личка закрыта", show_alert=True)
         return
 
-    # нельзя одновременно быть и на личке, и на перекуре
     if any(s["user_id"] == user.id for s in get_active_smoke()):
         await callback.answer("❌ Сначала заверши перекур", show_alert=True)
         return
@@ -720,30 +697,18 @@ async def start_break_callback(callback: types.CallbackQuery):
 
     async def auto_return():
         try:
-            # за WARN_BEFORE_MIN минут до конца — тег в группе
             pre_sleep = (BREAK_LIMIT_MIN - WARN_BEFORE_MIN) * 60
             await asyncio.sleep(pre_sleep)
             if any(b["user_id"] == user.id for b in get_active_breaks()):
                 try:
-                    await bot.send_message(
-                        GROUP_ID,
-                        f"⏰ {display}, возвращайся на рабочее место — перерыв подходит к концу "
-                        f"(осталась {WARN_BEFORE_MIN} мин).",
-                        parse_mode="HTML"
-                    )
+                    await bot.send_message(GROUP_ID, f"⏰ {display}, возвращайся на рабочее место — перерыв подходит к концу (осталась {WARN_BEFORE_MIN} мин).", parse_mode="HTML")
                 except Exception:
                     pass
-
             await asyncio.sleep(WARN_BEFORE_MIN * 60)
             if any(b["user_id"] == user.id for b in get_active_breaks()):
                 await safe_end_break(user.id, GROUP_ID)
                 try:
-                    await bot.send_message(
-                        GROUP_ID,
-                        f"⏰ {display} пробыл на личке {BREAK_LIMIT_MIN} минут. "
-                        f"Проверить, возможно стоит поставить штраф.",
-                        parse_mode="HTML"
-                    )
+                    await bot.send_message(GROUP_ID, f"⏰ {display} пробыл на личке {BREAK_LIMIT_MIN} минут. Проверить, возможно стоит поставить штраф.", parse_mode="HTML")
                 except Exception:
                     pass
         finally:
@@ -782,8 +747,7 @@ async def start_smoke_callback(callback: types.CallbackQuery):
 
     used = get_smoke_count_today(user.id)
     if used >= SMOKE_DAILY_COUNT:
-        await callback.answer(f"❌ У тебя всего {SMOKE_DAILY_COUNT} перекура в день, использовано {used}",
-                              show_alert=True)
+        await callback.answer(f"❌ У тебя всего {SMOKE_DAILY_COUNT} перекура в день, использовано {used}", show_alert=True)
         return
 
     start_smoke(user.id, user.username or "", user.full_name or user.first_name)
@@ -802,24 +766,14 @@ async def start_smoke_callback(callback: types.CallbackQuery):
             await asyncio.sleep(pre_sleep)
             if any(s["user_id"] == user.id for s in get_active_smoke()):
                 try:
-                    await bot.send_message(
-                        GROUP_ID,
-                        f"🚬 {display}, возвращайся на рабочее место — перекур подходит к концу "
-                        f"(осталась {WARN_BEFORE_MIN} мин).",
-                        parse_mode="HTML"
-                    )
+                    await bot.send_message(GROUP_ID, f"🚬 {display}, возвращайся на рабочее место — перекур подходит к концу (осталась {WARN_BEFORE_MIN} мин).", parse_mode="HTML")
                 except Exception:
                     pass
-
             await asyncio.sleep(WARN_BEFORE_MIN * 60)
             if any(s["user_id"] == user.id for s in get_active_smoke()):
                 await safe_end_smoke(user.id, GROUP_ID)
                 try:
-                    await bot.send_message(
-                        GROUP_ID,
-                        f"🚬 {display} закончил перекур ({SMOKE_DURATION_MIN} мин).",
-                        parse_mode="HTML"
-                    )
+                    await bot.send_message(GROUP_ID, f"🚬 {display} закончил перекур ({SMOKE_DURATION_MIN} мин).", parse_mode="HTML")
                 except Exception:
                     pass
         finally:
@@ -840,7 +794,7 @@ async def end_smoke_callback(callback: types.CallbackQuery):
 
 
 # ============================================================
-# АДМИН-КОМАНДЫ (совместимость со старыми)
+# АДМИН-КОМАНДЫ
 # ============================================================
 @dp.message(Command("force_end"))
 async def force_end(message: types.Message):
@@ -872,8 +826,7 @@ async def stats(message: types.Message):
     today = now_kiev().date().isoformat()
     conn = db_conn()
     c = conn.cursor()
-    c.execute("SELECT username, full_name, today_minutes FROM users "
-              "WHERE last_break_date = ? ORDER BY today_minutes DESC", (today,))
+    c.execute("SELECT username, full_name, today_minutes FROM users WHERE last_break_date = ? ORDER BY today_minutes DESC", (today,))
     rows = c.fetchall()
     c.execute("SELECT user_id, count_used FROM smoke_breaks WHERE date = ?", (today,))
     smoke_rows = c.fetchall()
@@ -931,14 +884,11 @@ async def reset_user(message: types.Message):
 async def on_new_members(message: types.Message):
     if message.chat.id != GROUP_ID:
         return
-    # принудительно создаём новое контрольное сообщение,
-    # чтобы новый участник его увидел
     await update_control_message(GROUP_ID, force_new=True)
 
 
 # ============================================================
 # УДАЛЕНИЕ СООБЩЕНИЙ В ГРУППЕ ЧЕРЕЗ 2 СЕК
-# ВАЖНО: регистрируется последним!
 # ============================================================
 @dp.message(F.chat.id == GROUP_ID, F.text, ~F.text.startswith("/"), ~F.from_user.is_bot)
 async def delete_after_2s(message: types.Message):
@@ -954,8 +904,6 @@ async def delete_after_2s(message: types.Message):
 # ============================================================
 async def restore_timers():
     now = now_kiev()
-
-    # личка
     for a in get_active_breaks():
         user_id = a["user_id"]
         elapsed = int((now - a["start"]).total_seconds() / 60)
@@ -965,12 +913,7 @@ async def restore_timers():
         if remaining <= 0:
             await safe_end_break(user_id, GROUP_ID)
             try:
-                await bot.send_message(
-                    GROUP_ID,
-                    f"⏰ {display} пробыл на личке {BREAK_LIMIT_MIN} минут. "
-                    f"Проверить, возможно стоит поставить штраф.",
-                    parse_mode="HTML"
-                )
+                await bot.send_message(GROUP_ID, f"⏰ {display} пробыл на личке {BREAK_LIMIT_MIN} минут. Проверить, возможно стоит поставить штраф.", parse_mode="HTML")
             except Exception:
                 pass
             continue
@@ -981,12 +924,7 @@ async def restore_timers():
                     await asyncio.sleep((rem - WARN_BEFORE_MIN) * 60)
                     if any(b["user_id"] == uid for b in get_active_breaks()):
                         try:
-                            await bot.send_message(
-                                GROUP_ID,
-                                f"⏰ {disp}, возвращайся на рабочее место — перерыв подходит "
-                                f"к концу (осталась {WARN_BEFORE_MIN} мин).",
-                                parse_mode="HTML"
-                            )
+                            await bot.send_message(GROUP_ID, f"⏰ {disp}, возвращайся на рабочее место — перерыв подходит к концу (осталась {WARN_BEFORE_MIN} мин).", parse_mode="HTML")
                         except Exception:
                             pass
                     await asyncio.sleep(WARN_BEFORE_MIN * 60)
@@ -996,12 +934,7 @@ async def restore_timers():
                 if any(b["user_id"] == uid for b in get_active_breaks()):
                     await safe_end_break(uid, GROUP_ID)
                     try:
-                        await bot.send_message(
-                            GROUP_ID,
-                            f"⏰ {disp} пробыл на личке {BREAK_LIMIT_MIN} минут. "
-                            f"Проверить, возможно стоит поставить штраф.",
-                            parse_mode="HTML"
-                        )
+                        await bot.send_message(GROUP_ID, f"⏰ {disp} пробыл на личке {BREAK_LIMIT_MIN} минут. Проверить, возможно стоит поставить штраф.", parse_mode="HTML")
                     except Exception:
                         pass
             finally:
@@ -1009,7 +942,6 @@ async def restore_timers():
 
         auto_return_tasks[user_id] = asyncio.create_task(delayed_end(user_id, display, remaining))
 
-    # перекур
     for s in get_active_smoke():
         user_id = s["user_id"]
         elapsed = int((now - s["start"]).total_seconds() / 60)
@@ -1019,11 +951,7 @@ async def restore_timers():
         if remaining <= 0:
             await safe_end_smoke(user_id, GROUP_ID)
             try:
-                await bot.send_message(
-                    GROUP_ID,
-                    f"🚬 {display} закончил перекур ({SMOKE_DURATION_MIN} мин).",
-                    parse_mode="HTML"
-                )
+                await bot.send_message(GROUP_ID, f"🚬 {display} закончил перекур ({SMOKE_DURATION_MIN} мин).", parse_mode="HTML")
             except Exception:
                 pass
             continue
@@ -1034,12 +962,7 @@ async def restore_timers():
                     await asyncio.sleep((rem - WARN_BEFORE_MIN) * 60)
                     if any(x["user_id"] == uid for x in get_active_smoke()):
                         try:
-                            await bot.send_message(
-                                GROUP_ID,
-                                f"🚬 {disp}, возвращайся на рабочее место — перекур подходит "
-                                f"к концу (осталась {WARN_BEFORE_MIN} мин).",
-                                parse_mode="HTML"
-                            )
+                            await bot.send_message(GROUP_ID, f"🚬 {disp}, возвращайся на рабочее место — перекур подходит к концу (осталась {WARN_BEFORE_MIN} мин).", parse_mode="HTML")
                         except Exception:
                             pass
                     await asyncio.sleep(WARN_BEFORE_MIN * 60)
@@ -1049,11 +972,7 @@ async def restore_timers():
                 if any(x["user_id"] == uid for x in get_active_smoke()):
                     await safe_end_smoke(uid, GROUP_ID)
                     try:
-                        await bot.send_message(
-                            GROUP_ID,
-                            f"🚬 {disp} закончил перекур ({SMOKE_DURATION_MIN} мин).",
-                            parse_mode="HTML"
-                        )
+                        await bot.send_message(GROUP_ID, f"🚬 {disp} закончил перекур ({SMOKE_DURATION_MIN} мин).", parse_mode="HTML")
                     except Exception:
                         pass
             finally:
@@ -1063,14 +982,11 @@ async def restore_timers():
 
 
 # ============================================================
-# ЗАПУСК
+# ЗАПУСК (ДЛЯ ВЫЗОВА ИЗ app.py)
 # ============================================================
-async def main():
+async def start_bot():
+    """Точка входа для Flask приложения (app.py)"""
     await bot.delete_webhook(drop_pending_updates=True)
     await restore_timers()
     asyncio.create_task(auto_updater())
     await dp.start_polling(bot, handle_signals=False)
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
